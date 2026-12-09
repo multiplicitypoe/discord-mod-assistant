@@ -16,6 +16,36 @@ from incident_mod_bot.utils.discord import is_mod
 
 logger = logging.getLogger("incident_mod_bot")
 
+
+
+async def send_reply(
+    channel: discord.abc.Messageable,
+    content: str,
+    allowed_mentions: discord.AllowedMentions,
+    reply_to_id: int | None,
+) -> None:
+    """Post a draft reply, threaded under the message it answers when that still exists.
+
+    By the time a mod presses Post reply publicly, the message is often gone:
+    the ban that handled the incident deleted it. Discord answers a reply to a
+    deleted message with a 400 (50035, "Unknown message"), not a 404, so the
+    post used to fail outright. fail_if_not_exists=False has Discord post it as
+    a plain message instead.
+    """
+    reference = None
+    if reply_to_id:
+        reference = discord.MessageReference(
+            message_id=reply_to_id,
+            channel_id=getattr(channel, "id", None),
+            fail_if_not_exists=False,
+        )
+    await channel.send(
+        content=content,
+        allowed_mentions=allowed_mentions,
+        reference=reference,
+        mention_author=False,
+    )
+
 # How far before the incident itself to look for context, and how much of
 # the audit log to walk. Anchored to the ping (or flagged message), not to
 # whenever a moderator happens to press Mark Handled - that used to mean a
@@ -1311,7 +1341,7 @@ class IncidentView(discord.ui.View):
             replied_user=False,
         )
 
-        reference = None
+        reply_to_id: int | None = None
         if len(user_ids) == 1 and reply_targets:
             for item in reply_targets:
                 if not isinstance(item, dict):
@@ -1331,7 +1361,7 @@ class IncidentView(discord.ui.View):
                 except (TypeError, ValueError):
                     mid = None
                 if mid:
-                    reference = channel.get_partial_message(mid)
+                    reply_to_id = mid
                 break
 
         logger.info(
@@ -1341,34 +1371,11 @@ class IncidentView(discord.ui.View):
             getattr(channel, "id", None),
             getattr(interaction.user, "id", None),
             ",".join(str(u) for u in user_ids) if user_ids else "",
-            getattr(reference, "id", None) if reference else None,
+            reply_to_id,
         )
 
         try:
-            if reference is not None:
-                await channel.send(
-                    content=content,
-                    allowed_mentions=allowed_mentions,
-                    reference=reference,
-                    mention_author=False,
-                )
-            else:
-                await channel.send(
-                    content=content,
-                    allowed_mentions=allowed_mentions,
-                    mention_author=False,
-                )
-        except discord.NotFound:
-            # Likely an invalid/deleted reference message. Retry without reply.
-            try:
-                await channel.send(
-                    content=content,
-                    allowed_mentions=allowed_mentions,
-                    mention_author=False,
-                )
-            except (discord.Forbidden, discord.HTTPException) as exc:
-                await interaction.response.send_message(f"Post failed: {exc}", ephemeral=True)
-                return
+            await send_reply(channel, content, allowed_mentions, reply_to_id)
         except (discord.Forbidden, discord.HTTPException) as exc:
             await interaction.response.send_message(f"Post failed: {exc}", ephemeral=True)
             return
