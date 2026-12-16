@@ -2,8 +2,8 @@
 links that kept disappearing.
 
 2026-11-10: a referral link drew "modssss" and "nuke this mf", then a bare
-ping. The guess was the build talk right above the ping, and the brief said
-"No action" directly over "Banned <spammer>". 2026-11-09: a reply-ping on an
+ping. The brief judged the build talk right above the ping and said "No
+action" directly over "Banned <spammer>". 2026-11-09: a reply-ping on an
 innocent line, while chat said the poster was someone timed out five
 minutes earlier. Names are placeholders.
 """
@@ -22,10 +22,8 @@ from incident_mod_bot.discord_ui.incident_view import (
 )
 from incident_mod_bot.pipeline.incident import EvidenceQuote, IncidentResult
 from incident_mod_bot.pipeline.ping_context import (
-    bystander_callouts,
     enforced_names,
     enforcement_conflict,
-    reported_message_pointer,
     snowflake_at_ms,
 )
 from incident_mod_bot.utils import brief_log
@@ -57,58 +55,7 @@ WINDOW = [
     m(sid(-12), TALKER, "If i need a lil more damage than that then smite of divine is better"),
     m(PING, REPORTER, "@Chat Moderator"),
 ]
-BARE = {"user_id": REPORTER, "name": NAMES[REPORTER], "bare_ping": True}
-
-
-def test_both_bystander_calls_land_on_the_link_not_the_reporter_or_each_other() -> None:
-    callouts = bystander_callouts(WINDOW, REPORTER)
-    assert len(callouts) == 1
-    assert callouts[0]["about_message_id"] == sid(-24)
-    assert [s["by"] for s in callouts[0]["said"]] == ["caller_r", "caller_g"]
-
-
-def test_item_mods_talk_is_not_a_call_for_moderators() -> None:
-    window = [
-        m(sid(-20), TALKER, "https://tenor.com/view/cat-wave.gif"),
-        m(sid(-10), CALLER_A, "rn i have 67% spell dmg can i keep my other mods"),
-    ]
-    assert bystander_callouts(window, REPORTER) == []
-
-
-def test_a_bare_mods_after_a_gif_does_not_point_at_the_gif() -> None:
-    window = [
-        m(sid(-30), TALKER, "this build is fine"),
-        m(sid(-20), CALLER_B, "https://tenor.com/view/cat-wave.gif"),
-        m(sid(-10), CALLER_A, "mods"),
-    ]
-    assert bystander_callouts(window, REPORTER)[0]["about_message_id"] == sid(-30)
-
-
-def test_without_audit_the_guess_is_still_the_nearest_message() -> None:
-    out = reported_message_pointer(BARE, WINDOW, PING)
-    assert out["likely_reported_message_id"] == sid(-12)
-    assert "pointer_basis" not in out
-
-
-def test_a_ban_on_someone_who_posted_just_before_the_ping_moves_the_pointer() -> None:
-    out = reported_message_pointer(BARE, WINDOW, PING, ["Banned spam_user_d · by mod_b"])
-    assert out["likely_reported_message_id"] == sid(-24)
-    assert out["likely_reported_message"]["author_name"] == "spam_user_d"
-    assert "pointer_basis" in out
-
-
-def test_a_ban_never_overrides_a_reply_ping() -> None:
-    window = [*WINDOW[:-1], m(PING, REPORTER, "@Chat Moderator", reply_to=sid(-32))]
-    reporter = {**BARE, "bare_ping": False}
-    out = reported_message_pointer(reporter, window, PING, ["Banned spam_user_d · by mod_b"])
-    assert out["replied_to_message_id"] == sid(-32)
-    assert "pointer_basis" not in out
-
-
-def test_an_old_ban_on_a_long_ago_poster_does_not_move_the_pointer() -> None:
-    window = [m(sid(-900), SPAMMER, "hello"), *WINDOW[-2:]]
-    out = reported_message_pointer(BARE, window, PING, ["Banned spam_user_d · by mod_b"])
-    assert out["likely_reported_message_id"] == sid(-12)
+BARE = {"user_id": REPORTER, "name": NAMES[REPORTER]}
 
 
 def test_enforcement_lines_are_read_back_to_names() -> None:

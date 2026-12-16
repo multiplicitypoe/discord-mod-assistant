@@ -48,10 +48,10 @@ from incident_mod_bot.pipeline.incident import (
 from incident_mod_bot.pipeline.ping_context import (
     PING_HISTORY_WINDOW_S,
     analysis_image_candidates,
+    as_read,
     build_ping_history,
     enforcement_conflict,
     format_ping_history,
-    reported_message_pointer,
 )
 from incident_mod_bot.utils import brief_log
 from incident_mod_bot.utils.discord import display_name, is_mod
@@ -73,11 +73,6 @@ _MENTION_RE = re.compile(r"<@[&!]?\d+>")
 _BARE_PING_FOLLOWUP_SCAN_LIMIT = 30
 
 
-def _is_bare_ping(message: discord.Message) -> bool:
-    """Whether a ping message carries no explanation of its own."""
-    return not _MENTION_RE.sub("", message.content).strip()
-
-
 def _ping_reporter(ping: discord.Message) -> dict[str, Any]:
     """Who asked for a moderator, for the analysis payload.
 
@@ -93,7 +88,6 @@ def _ping_reporter(ping: discord.Message) -> dict[str, Any]:
     reporter: dict[str, Any] = {
         "user_id": ping.author.id,
         "name": display_name(ping.author),
-        "bare_ping": _is_bare_ping(ping),
     }
     target = _reply_target(ping)
     if target:
@@ -149,19 +143,6 @@ def _carry_prior_read(
         "rules": [r.id for r in (result.rule_refs or [])],
         "images_seen": images_seen,
     }
-
-
-def _with_likely_reported(
-    reporter: dict[str, Any],
-    messages: list[dict[str, Any]],
-    anchor_message_id: int | None,
-    audit_findings: list[str] | None = None,
-) -> dict[str, Any]:
-    """Point the model at the message the ping is about. See
-    ping_context.reported_message_pointer: the reply target for a reply-ping,
-    else for a bare ping the author a moderator acted on just before it, or
-    the last message before it from someone else."""
-    return reported_message_pointer(reporter, messages, anchor_message_id, audit_findings)
 
 
 def _ping_context_text(ping: discord.Message, role_names: str, channel_name: str) -> str:
@@ -2044,9 +2025,9 @@ class IncidentBot(discord.Client):
             if related:
                 payload["related_mod_actions"] = related
         if reporter:
-            payload["reporter"] = _with_likely_reported(
-                reporter, payload["messages"], anchor_message_id, audit_findings
-            )
+            payload["reporter"] = {
+                k: reporter[k] for k in ("user_id", "name", "replied_to") if k in reporter
+            }
             if anchor_message_id is not None:
                 history = await self._ping_history(
                     guild_id, payload["reporter"], anchor_message_id
@@ -2124,7 +2105,7 @@ class IncidentBot(discord.Client):
             model=openai_settings.model,
             seconds=round(time.monotonic() - t0, 2),
             images=[i.get("id") for i in images],
-            payload={k: v for k, v in payload.items() if k != "rules_memory"},
+            payload={k: v for k, v in as_read(payload).items() if k != "rules_memory"},
             raw_result=raw_result,
         )
         result = parse_incident_result(raw_result, known_users_from_payload(payload))
@@ -3238,7 +3219,13 @@ class IncidentBot(discord.Client):
     ) -> list[dict[str, Any]]:
         compressed: list[dict[str, Any]] = []
         for message in messages:
-            content = compress_text(message.clean_content, max_len=300)
+            content = message.clean_content
+            # The modmail bot's display name ("DM for ... Help") reads like
+            # scam bait when it is the whole text of a ping.
+            for user in getattr(message, "mentions", None) or []:
+                if user.id in self.settings.modmail_bot_user_ids:
+                    content = content.replace(f"@{user.display_name}", "@Modmail")
+            content = compress_text(content, max_len=300)
             forwarded = forwarded_content(message)
             if forwarded:
                 content = compress_text(

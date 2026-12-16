@@ -38,8 +38,7 @@ every dependency and the right env already:
         python -m incident_mod_bot.replay <link>
 
 A saved payload is replayed the way the current code would build it from
-the same messages: the reporter's pointer to the reported message is
-recomputed, and their earlier pings are read from the same db as of the
+the same messages: the reporter's earlier pings are read from the same db as of the
 ping. --as-saved sends the stored payload untouched instead.
 
 --images also sends the analysis pass the images the live bot would pick
@@ -64,7 +63,7 @@ import time
 import discord
 from dotenv import load_dotenv
 
-from incident_mod_bot.bot import IncidentBot, _consistent_author_names, _with_likely_reported
+from incident_mod_bot.bot import IncidentBot, _consistent_author_names
 from incident_mod_bot.config import load_settings
 from incident_mod_bot.openai_client import OpenAISettings, analyze_incident, create_client
 from incident_mod_bot.pipeline.incident import known_users_from_payload, parse_incident_result
@@ -137,9 +136,6 @@ async def _replay_from_saved_payload(
         # What the current code builds from the same messages.
         payload["messages"] = _consistent_author_names(
             payload.get("messages") or [], {reporter.get("user_id"): reporter.get("name")}
-        )
-        payload["reporter"] = _with_likely_reported(
-            reporter, payload["messages"], anchor_id, payload.get("audit_findings")
         )
         if isinstance(anchor_id, int):
             history = await bot._ping_history(guild_id, payload["reporter"], anchor_id)

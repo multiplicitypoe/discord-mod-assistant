@@ -23,12 +23,12 @@ from incident_mod_bot.bot import (
     _consistent_author_names,
     _ping_context_text,
     _ping_reporter,
-    _with_likely_reported,
 )
 from incident_mod_bot.memory.store import MemoryStore
 from incident_mod_bot.pipeline.incident import IncidentResult
 from incident_mod_bot.pipeline.ping_context import (
     analysis_image_candidates,
+    as_read,
     build_ping_history,
     format_ping_history,
     snowflake_at_ms,
@@ -68,109 +68,55 @@ CASE_ONE = [
 ]
 
 
-def reporter(bare: bool = True) -> dict:
-    return {"user_id": PINGER, "name": "user_a", "bare_ping": bare}
+def reporter() -> dict:
+    return {"user_id": PINGER, "name": "user_a"}
 
 
-def test_a_reply_ping_reports_the_message_it_replied_to() -> None:
-    out = _with_likely_reported(reporter(), CASE_ONE, C1_PING)
-    assert out["replied_to_message_id"] == C1_TARGET
-    assert out["reported_message"]["author_name"] == "user_b"
-    assert "insufferable" in out["reported_message"]["content"]
-    # Not the bystander's joke posted in between.
-    assert "likely_reported_message_id" not in out
+def shown(messages: list[dict], rep: dict | None = None) -> dict[int, dict]:
+    read = as_read({"messages": messages, "reporter": rep or reporter()})
+    return {d["id"]: d for d in read["messages"]}
 
 
-def test_the_target_authors_later_line_does_not_steal_the_report() -> None:
-    # Case three: user_b said the trolling line, then three other lines went
-    # by, then user_b posted something unrelated just before the ping.
-    target, later, ping = sid(-16), sid(-4), sid(0)
+def test_a_reply_is_shown_with_the_message_it_answers() -> None:
+    ping = shown(CASE_ONE)[C1_PING]
+    assert ping["replying_to"]["author"] == "user_b"
+    assert "insufferable" in ping["replying_to"]["text"]
+    assert "replying_to" not in shown(CASE_ONE)[C1_JOKE]
+
+
+def test_a_ping_on_the_reporters_own_question_shows_the_question() -> None:
+    question = sid(-137)
     window = [
-        m(target, TARGET, "2 am sitting on discord 'trolling' people by being unlikable"),
-        m(sid(-13), BYSTANDER, "skyr mmm"),
-        m(sid(-6), OTHER, "an onion", attachments=["onion.png (64x64 image)"]),
-        m(later, TARGET, "Reevaluation time"),
-        m(ping, PINGER, "@Chat Moderator", reply_to=target),
-    ]
-    out = _with_likely_reported(reporter(), window, ping)
-    assert out["replied_to_message_id"] == target
-    assert out["reported_message"]["content"].startswith("2 am")
-
-
-def test_a_reply_ping_whose_explanation_comes_after_still_points_at_the_reply() -> None:
-    # Case two: the ping is bare, the pinger's own text follows 9s later.
-    target, emote, ping = sid(-16), sid(-9), sid(0)
-    window = [
-        m(target, TARGET, "Imagine being this insufferable", attachments=["blob.png (64x64 image)"]),
-        m(emote, TARGET, "<:HoldingTears:1>"),
-        m(ping, PINGER, "@Chat Moderator", reply_to=target),
-        m(sid(9), PINGER, "They're either going to ban me or do their actual jobs eventually."),
-    ]
-    out = _with_likely_reported(reporter(), window, ping)
-    assert out["replied_to_message_id"] == target
-    assert out["reported_message"]["attachments"] == ["blob.png (64x64 image)"]
-
-
-def test_a_ping_with_text_that_replies_still_points_at_its_target() -> None:
-    window = CASE_ONE[:-2] + [m(C1_PING, PINGER, "@Chat Moderator this", reply_to=C1_TARGET)]
-    assert _with_likely_reported(reporter(bare=False), window, C1_PING)[
-        "replied_to_message_id"
-    ] == C1_TARGET
-
-
-def test_a_ping_on_your_own_question_is_about_the_question() -> None:
-    question, chatter = sid(-137), sid(-11)
-    window = [
-        m(sid(-200), TARGET, "leech feels great this league"),
         m(question, PINGER, "I'm stuck in the arena and can't leave, please help"),
-        m(chatter, OTHER, "crit nodes feel so lame"),
+        m(sid(-11), OTHER, "crit nodes feel so lame"),
         m(sid(0), PINGER, "@Modmail", reply_to=question),
     ]
-    out = _with_likely_reported(reporter(), window, sid(0))
-    assert out["own_message"]["id"] == question
-    assert "replied_to_message_id" not in out
-    # Never the stranger who happened to talk just before the ping.
-    assert out.get("likely_reported_message_id") != chatter
-    assert analysis_image_candidates(window, sid(0), out)[0] == question
-
-
-def test_a_ping_on_your_own_question_older_than_the_window_keeps_the_question() -> None:
-    old = sid(-4000)
-    rep = {**reporter(), "replied_to": {"id": old, "author_id": PINGER, "author_name": "user_a",
-                                        "content": "can a mod help me"}}
-    window = [m(sid(-3), BYSTANDER, "lol"), m(sid(0), PINGER, "@Modmail", reply_to=old)]
-    out = _with_likely_reported(rep, window, sid(0))
-    assert out["own_message"]["content"] == "can a mod help me"
-    assert "likely_reported_message_id" not in out
-
-
-def test_replying_to_your_own_complaint_points_above_the_complaint() -> None:
-    own = sid(-5)
-    window = [m(sid(-9), TARGET, "you're bad"), m(own, PINGER, "see above"),
-              m(sid(-2), BYSTANDER, "nice ring"),
-              m(sid(0), PINGER, "@Chat Moderator", reply_to=own)]
-    out = _with_likely_reported(reporter(), window, sid(0))
-    assert out["own_message"]["content"] == "see above"
-    assert out["likely_reported_message_id"] == sid(-9)
-
-
-def test_replying_to_your_own_reply_points_at_who_you_were_answering() -> None:
-    own = sid(-5)
-    window = [m(sid(-20), TARGET, "you're bad"), m(sid(-9), BYSTANDER, "nice ring"),
-              m(own, PINGER, "this guy again", reply_to=sid(-20)),
-              m(sid(0), PINGER, "@Chat Moderator", reply_to=own)]
-    out = _with_likely_reported(reporter(), window, sid(0))
-    assert out["likely_reported_message_id"] == sid(-20)
+    quote = shown(window)[sid(0)]["replying_to"]
+    assert quote["author"] == "user_a" and "stuck in the arena" in quote["text"]
 
 
 def test_a_reply_target_older_than_the_window_comes_from_the_ping_itself() -> None:
     old = sid(-4000)
     rep = {**reporter(), "replied_to": {"id": old, "author_id": TARGET, "author_name": "user_b",
                                         "content": "older taunt"}}
-    window = [m(sid(-3), BYSTANDER, "lol"), m(sid(0), PINGER, "@Chat Moderator", reply_to=old)]
-    out = _with_likely_reported(rep, window, sid(0))
-    assert out["replied_to_message_id"] == old
-    assert out["reported_message"]["content"] == "older taunt"
+    window = [m(sid(0), PINGER, "@Chat Moderator", reply_to=old)]
+    assert shown(window, rep)[sid(0)]["replying_to"]["text"] == "older taunt"
+
+
+def test_an_image_or_missing_reply_target_is_not_shown_as_empty() -> None:
+    image, gone = sid(-9), sid(-5000)
+    window = [m(image, TARGET, "", attachments=["a.png (1x1 image)"]),
+              m(sid(-5), OTHER, "lol", reply_to=image), m(sid(0), PINGER, "this", reply_to=gone)]
+    assert shown(window)[sid(-5)]["replying_to"]["text"]
+    assert shown(window)[sid(0)]["replying_to"]["text"]
+
+
+def test_no_guess_about_the_target_reaches_the_model_even_from_an_old_brief() -> None:
+    stale = {**reporter(), "bare_ping": True, "likely_reported_message_id": C1_JOKE}
+    payload = {"messages": CASE_ONE, "reporter": stale}
+    assert as_read(payload)["reporter"] == reporter()
+    # The stored copy is left alone.
+    assert payload["reporter"] is stale and CASE_ONE[-2]["reply_to"] == C1_TARGET
 
 
 def test_the_live_ping_records_what_it_replied_to() -> None:
@@ -209,8 +155,7 @@ def test_the_reporter_keeps_one_name_across_payload_and_messages() -> None:
 
 
 def test_images_nearest_the_report_come_first() -> None:
-    rep = _with_likely_reported(reporter(), CASE_ONE, C1_PING)
-    order = analysis_image_candidates(CASE_ONE, C1_PING, rep)
+    order = analysis_image_candidates(CASE_ONE, C1_PING, reporter())
     # The reported message, the ping, then the reported author's own lines
     # next to it (where the role image is), then everyone else nearest first.
     assert order[:4] == [C1_TARGET, C1_PING, C1_IMAGE, C1_JOKE]
@@ -231,7 +176,7 @@ async def _add_brief(store, brief_id, ping_id, reply_to=None, who=PINGER, target
         msgs.insert(0, {**m(reply_to, TARGET, "taunt"), "author_name": target_name})
     await store.save_incident_payload(brief_id, 9, {
         "messages": msgs, "anchor_message_id": ping_id,
-        "reporter": {"user_id": who, "name": NAMES[who], "bare_ping": True},
+        "reporter": {"user_id": who, "name": NAMES[who]},
     })
 
 
@@ -372,7 +317,7 @@ def analysed(monkeypatch):
     bot = IncidentBot.__new__(IncidentBot)
     bot.settings = SimpleNamespace(openai_api_key="x", openai_model="gpt-4.1-mini",
                                    openai_image_detail="low", openai_max_image_dim=512,
-                                   debug_logs=False)
+                                   debug_logs=False, modmail_bot_user_ids=frozenset({77}))
     bot.memory_store = FakeStore()
     att = {
         C1_IMAGE: [FakeAttachment(11, "role.png", _png("red"))],
@@ -391,8 +336,6 @@ async def test_the_analysis_is_sent_the_reply_target_and_the_images_near_it(anal
     )
     by_id = {d["id"]: d for d in payload["messages"]}
 
-    assert payload["reporter"]["replied_to_message_id"] == C1_TARGET
-    assert payload["reporter"]["reported_message"]["author_name"] == "user_b"
     # The joke stays with whoever made it.
     assert by_id[C1_JOKE]["author_name"] == "user_c" and "reply_to" not in by_id[C1_JOKE]
     assert by_id[C1_PING]["reply_to"] == C1_TARGET
@@ -409,13 +352,20 @@ async def test_the_analysis_is_sent_the_reply_target_and_the_images_near_it(anal
     assert result.analysed_media == ["att:11", "att:12"]
 
     prompt = content[0]["text"]
-    assert "IS the reported message" in prompt
-    assert "You never decide a punishment for the reporter" in prompt
-    assert "reporter_note" in prompt
+    sent_payload = json.loads(prompt[prompt.index("Payload:\n") + len("Payload:\n"):])
+    ping = next(d for d in sent_payload["messages"] if d["id"] == C1_PING)
+    assert ping["replying_to"]["author"] == "user_b"
 
     assert payload["reporter"]["recent_pings"]["earlier_pings"] == 1
     assert result.ping_history == "2nd mod ping in the last hour. Earlier briefs: No action"
     assert result.reporter_note.startswith("user_a pinged in reply")
+
+
+async def test_a_modmail_ping_reads_as_modmail_whatever_the_bot_is_called(analysed) -> None:
+    bot, messages, _ = analysed
+    messages[-1].clean_content = "@DM for Help"
+    messages[-1].mentions = [SimpleNamespace(id=77, display_name="DM for Help")]
+    assert bot._compress_messages(messages[-1:], set())[0]["content"] == "@Modmail"
 
 
 async def test_the_card_shows_the_pinger_line(analysed) -> None:
