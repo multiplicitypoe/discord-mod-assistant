@@ -96,6 +96,12 @@ def _reported_pointer(
     and on 2026-10-04/05 three reply-pings in a row were judged on a
     neighbouring message instead of the one they replied to.
 
+    A ping replying to the reporter's own earlier message is about that message
+    (own_message). On 2026-12-16 someone stuck in a boss arena asked for help,
+    then replied to their own question with a bare ping, and the brief was
+    rebuilt around a stranger's build talk posted 11 seconds before the ping.
+    Any guess is then taken from above their message, not above the ping.
+
     A bare ping that is not a reply still gets the last message before it
     from someone else (the "mods, kill him" case). A ping with text and no reply
     gets no pointer: "@Chat Moderator worth an announcement?" went hunting
@@ -114,6 +120,7 @@ def _reported_pointer(
             "followup_text",
             "callouts",
             "repeat_posts",
+            "own_message",
         )
     }
     if anchor_message_id is None:
@@ -124,20 +131,29 @@ def _reported_pointer(
     anchor = by_id.get(anchor_message_id) or {}
     snapshot = out.get("replied_to") if isinstance(out.get("replied_to"), dict) else {}
     reply_id = anchor.get("reply_to") or snapshot.get("id")
+    guess_before = anchor_message_id
     if isinstance(reply_id, int):
         target = by_id.get(reply_id) or {**snapshot, "id": reply_id}
-        # Replying to your own message points at nothing new.
         if target.get("author_id") != reporter_id:
             out["replied_to_message_id"] = reply_id
             out["reported_message"] = excerpt(target)
             return out
+        # Replying to your own message says "this is what I need a mod for".
+        out["own_message"] = excerpt(target, max_len=300)
+        about = by_id.get(target.get("reply_to") or 0)
+        if about and about.get("author_id") != reporter_id:
+            out["likely_reported_message_id"] = about["id"]
+            out["likely_reported_message"] = excerpt(about)
+            return out
+        # Whatever was posted between it and the ping is not what it was about.
+        guess_before = reply_id
 
     if not out.get("bare_ping"):
         return out
     before = [
         m
         for m in by_id.values()
-        if m["id"] < anchor_message_id and m.get("author_id") != reporter_id
+        if m["id"] < guess_before and m.get("author_id") != reporter_id
     ]
     if before:
         last = max(before, key=lambda m: m["id"])
@@ -512,7 +528,8 @@ def analysis_image_candidates(
 ) -> list[int]:
     """Message ids whose images the analysis pass should see, best first.
 
-    The reported message, then the ping itself, then the reported author's
+    The reported message and any message of their own the reporter replied to,
+    then the ping itself, then the reported author's
     own messages next to the ping, then everything else next to it, nearest
     first. The case that prompted this needed exactly that: the reported line
     was text, and the image that explained it (a screenshot of a role) was
@@ -536,7 +553,13 @@ def analysis_image_candidates(
         if isinstance(mid, int) and mid not in out:
             out.append(mid)
 
-    add(reported_id)
+    own_id = (reporter.get("own_message") or {}).get("id")
+    if reporter.get("pointer_basis"):
+        add(reported_id)
+        add(own_id)
+    else:
+        add(own_id)
+        add(reported_id)
     add(anchor_message_id)
 
     if anchor_message_id in by_id:

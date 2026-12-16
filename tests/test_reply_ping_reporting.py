@@ -118,13 +118,49 @@ def test_a_ping_with_text_that_replies_still_points_at_its_target() -> None:
     ] == C1_TARGET
 
 
-def test_replying_to_yourself_falls_back_to_the_last_message_from_someone_else() -> None:
+def test_a_ping_on_your_own_question_is_about_the_question() -> None:
+    question, chatter = sid(-137), sid(-11)
+    window = [
+        m(sid(-200), TARGET, "leech feels great this league"),
+        m(question, PINGER, "I'm stuck in the arena and can't leave, please help"),
+        m(chatter, OTHER, "crit nodes feel so lame"),
+        m(sid(0), PINGER, "@Modmail", reply_to=question),
+    ]
+    out = _with_likely_reported(reporter(), window, sid(0))
+    assert out["own_message"]["id"] == question
+    assert "replied_to_message_id" not in out
+    # Never the stranger who happened to talk just before the ping.
+    assert out.get("likely_reported_message_id") != chatter
+    assert analysis_image_candidates(window, sid(0), out)[0] == question
+
+
+def test_a_ping_on_your_own_question_older_than_the_window_keeps_the_question() -> None:
+    old = sid(-4000)
+    rep = {**reporter(), "replied_to": {"id": old, "author_id": PINGER, "author_name": "user_a",
+                                        "content": "can a mod help me"}}
+    window = [m(sid(-3), BYSTANDER, "lol"), m(sid(0), PINGER, "@Modmail", reply_to=old)]
+    out = _with_likely_reported(rep, window, sid(0))
+    assert out["own_message"]["content"] == "can a mod help me"
+    assert "likely_reported_message_id" not in out
+
+
+def test_replying_to_your_own_complaint_points_above_the_complaint() -> None:
     own = sid(-5)
     window = [m(sid(-9), TARGET, "you're bad"), m(own, PINGER, "see above"),
+              m(sid(-2), BYSTANDER, "nice ring"),
               m(sid(0), PINGER, "@Chat Moderator", reply_to=own)]
     out = _with_likely_reported(reporter(), window, sid(0))
-    assert "replied_to_message_id" not in out
+    assert out["own_message"]["content"] == "see above"
     assert out["likely_reported_message_id"] == sid(-9)
+
+
+def test_replying_to_your_own_reply_points_at_who_you_were_answering() -> None:
+    own = sid(-5)
+    window = [m(sid(-20), TARGET, "you're bad"), m(sid(-9), BYSTANDER, "nice ring"),
+              m(own, PINGER, "this guy again", reply_to=sid(-20)),
+              m(sid(0), PINGER, "@Chat Moderator", reply_to=own)]
+    out = _with_likely_reported(reporter(), window, sid(0))
+    assert out["likely_reported_message_id"] == sid(-20)
 
 
 def test_a_reply_target_older_than_the_window_comes_from_the_ping_itself() -> None:
